@@ -28,25 +28,25 @@ Tracked findings from `state-machine-audit` (ranked by persistence impact).
 
 ## Remaining Findings (`upstream-synced` / Mixed)
 
-- [ ] **#3 (`nix` + `upstream-synced`) — Check-then-set TOCTOU & blind overwrite in `taskStore`**
-  - Files: `nix/driver.go`, `nix/driver_upstream.go`, `nix/state.go`, `nix/pull-upstream.sh`
+- [x] **#3 (`nix` + `upstream-synced`) — Check-then-set TOCTOU & blind overwrite in `taskStore`**
+  - Files: `nix/state.go`, `nix/driver.go`, `nix/start.go`, `nix/lifecycle.go`, `nix/driver_upstream.go`, `nix/pull-upstream.sh`, `nix/lifecycle_test.go`
   - Issue: `StartTask` / `RecoverTask` check `d.tasks.Get(id)` before long I/O and later blindly overwrite `d.tasks.Set(id, h)`, permanently orphaning live executors on overlapping calls.
-  - Fix: Atomic reservation (`starting`/`recovering` -> `running`, or `SetIfAbsent`) in `taskStore` with `defer` cleanup on failure; maintain override in `nix/pull-upstream.sh`.
+  - Fix: Replaced blind map overwrites in `taskStore` with explicit lifecycle states (`taskEntryStarting`, `taskEntryRecovering`, `taskEntryActive`, `taskEntryDestroying`) and monotonic `uint64` reservation tokens (`ReserveStart`, `ReserveRecover`, `Commit`, `AbortReservation`, `BeginDestroy`, `RollbackDestroy`, `FinishDestroy`); validated `TaskState.TaskConfig.ID == handle.Config.ID` before reserving recovery; kept `state.go` local and pruned `RecoverTask`/`DestroyTask` in `nix/pull-upstream.sh`.
 
-- [ ] **#5 (`upstream-synced`) — `DestroyTask` deletes `taskID` and returns `nil` when `exec.Shutdown` fails**
-  - Files: `nix/driver_upstream.go`, `nix/pull-upstream.sh`
+- [x] **#5 (`upstream-synced`) — `DestroyTask` deletes `taskID` and returns `nil` when `exec.Shutdown` fails**
+  - Files: `nix/lifecycle.go`, `nix/state.go`, `nix/handle.go`, `nix/driver_upstream.go`, `nix/pull-upstream.sh`, `nix/lifecycle_test.go`
   - Issue: Failed `handle.exec.Shutdown("", 0)` is only logged before `pluginClient.Kill()`, `d.tasks.Delete(taskID)`, and `return nil`, risking orphaned containers/cgroups with no Nomad retry.
-  - Fix: Override `DestroyTask` (and prune in `nix/pull-upstream.sh`) to avoid silently forgetting handles when teardown fails and the executor has not cleanly exited.
+  - Fix: Moved `DestroyTask` into local `nix/lifecycle.go` (pruned in `nix/pull-upstream.sh`) using `BeginDestroy` + deferred handle-guarded `RollbackDestroy`; on `Shutdown` failure while the executor is still alive (`!pluginClient.Exited()`), retain the handle, skip `Kill()`, and return the error so Nomad can retry teardown, while still cleaning up cleanly if the executor already exited.
 
-- [ ] **#6 (`upstream-synced` + `nix`) — Blocking send & un-timeouted `nix --version` in `handleFingerprint`**
-  - Files: `nix/driver_upstream.go`, `nix/fingerprint.go`, `nix/nix.go`, `nix/pull-upstream.sh`
+- [x] **#6 (`upstream-synced` + `nix`) — Blocking send & un-timeouted `nix --version` in `handleFingerprint`**
+  - Files: `nix/fingerprint.go`, `nix/fingerprint_test.go`, `nix/nix.go`, `nix/nix_version_test.go`, `nix/driver_upstream.go`, `nix/pull-upstream.sh`
   - Issue: Bare `ch <- d.buildFingerprint()` on unbuffered channel leaks goroutines if `ctx`/`d.ctx` cancels; `nixVersion()` has no timeout.
-  - Fix: `select` on `ctx.Done()`/`d.ctx.Done()` for channel send, `defer ticker.Stop()`, and bound `nixVersion()` with a short `context.WithTimeout`.
+  - Fix: Replaced pruned upstream `Fingerprint`/`handleFingerprint` with local `Fingerprint`/`handleFingerprintWith` in `nix/fingerprint.go` (`defer ticker.Stop()`, `select`-guarded sends on `fpCtx.Done()`/`d.ctx.Done()` with `context.AfterFunc` bridging driver shutdown), and bounded `nixVersion(ctx)` with a 5s timeout, process-group kill (`SIGTERM`->`SIGKILL`, `Pdeathsig` on Linux), and 4 KiB output cap.
 
-- [ ] **#8 (`upstream-synced`) — `taskHandle.TaskStatus()` leaks live `*drivers.ExitResult` pointer**
-  - Files: `nix/handle.go`, `nix/driver.go`, `nix/pull-upstream.sh`
+- [x] **#8 (`upstream-synced`) — `taskHandle.TaskStatus()` leaks live `*drivers.ExitResult` pointer**
+  - Files: `nix/handle.go`, `nix/lifecycle.go`, `nix/pull-upstream.sh`, `nix/lifecycle_test.go`
   - Issue: `TaskStatus()` returns raw `h.exitResult` outside `stateLock` while `h.run()` mutates fields in place (data race on interface `Err`); inconsistent initial `nil` vs `&ExitResult{}` between `finishStartTask` and `RecoverTask`.
-  - Fix: Return `h.exitResult.Copy()` under `RLock` and replace `h.exitResult` atomically on exit.
+  - Fix: Kept `nix/handle.go` locally maintained in `nix/pull-upstream.sh`, left `h.exitResult` nil while running in `RecoverTask` (matching `finishStartTask`), replaced `h.exitResult` atomically with a newly allocated `*drivers.ExitResult` on exit (handling `ps == nil` safely), and returned `h.exitResult.Copy()` under `stateLock.RLock()` in `TaskStatus()`.
 
 ## Defensive Hardening & Skill Refinements
 
