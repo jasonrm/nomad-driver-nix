@@ -5,20 +5,27 @@ package nix
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
 
 	hclog "github.com/hashicorp/go-hclog"
-	plugin "github.com/hashicorp/go-plugin"
 	"github.com/hashicorp/nomad/drivers/shared/executor"
 	"github.com/hashicorp/nomad/plugins/drivers"
 )
 
+// executorClient abstracts the *plugin.Client lifecycle methods used by
+// taskHandle and Driver so teardown behavior can be tested deterministically.
+type executorClient interface {
+	Exited() bool
+	Kill()
+}
+
 type taskHandle struct {
 	exec         executor.Executor
 	pid          int
-	pluginClient *plugin.Client
+	pluginClient executorClient
 	logger       hclog.Logger
 
 	// stateLock syncs access to all fields below
@@ -41,7 +48,7 @@ func (h *taskHandle) TaskStatus() *drivers.TaskStatus {
 		State:       h.procState,
 		StartedAt:   h.startedAt,
 		CompletedAt: h.completedAt,
-		ExitResult:  h.exitResult,
+		ExitResult:  h.exitResult.Copy(),
 		DriverAttributes: map[string]string{
 			"pid": strconv.Itoa(h.pid),
 		},
@@ -55,27 +62,31 @@ func (h *taskHandle) IsRunning() bool {
 }
 
 func (h *taskHandle) run() {
-	h.stateLock.Lock()
-	if h.exitResult == nil {
-		h.exitResult = &drivers.ExitResult{}
-	}
-	h.stateLock.Unlock()
-
-	// Block until process exits
+	// Block until process exits. Leave h.exitResult nil while running and
+	// replace it atomically with a newly allocated struct on completion so
+	// concurrent TaskStatus() callers can never race on in-place mutations.
 	ps, err := h.exec.Wait(context.Background())
 
 	h.stateLock.Lock()
 	defer h.stateLock.Unlock()
 
 	if err != nil {
-		h.exitResult.Err = err
+		h.exitResult = &drivers.ExitResult{Err: err}
+		h.procState = drivers.TaskStateUnknown
+		h.completedAt = time.Now()
+		return
+	}
+	if ps == nil {
+		h.exitResult = &drivers.ExitResult{Err: fmt.Errorf("executor Wait returned nil process state")}
 		h.procState = drivers.TaskStateUnknown
 		h.completedAt = time.Now()
 		return
 	}
 	h.procState = drivers.TaskStateExited
-	h.exitResult.ExitCode = ps.ExitCode
-	h.exitResult.Signal = ps.Signal
-	h.exitResult.OOMKilled = ps.OOMKilled
+	h.exitResult = &drivers.ExitResult{
+		ExitCode:  ps.ExitCode,
+		Signal:    ps.Signal,
+		OOMKilled: ps.OOMKilled,
+	}
 	h.completedAt = ps.Time
 }

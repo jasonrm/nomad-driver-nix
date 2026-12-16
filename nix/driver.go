@@ -224,9 +224,14 @@ func (d *Driver) Capabilities() (*drivers.Capabilities, error) {
 }
 
 func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
-	if _, ok := d.tasks.Get(cfg.ID); ok {
-		return nil, nil, fmt.Errorf("task with ID %q already started", cfg.ID)
+	if cfg == nil || cfg.ID == "" {
+		return nil, nil, fmt.Errorf("task config and ID are required")
 	}
+	startToken, err := d.tasks.ReserveStart(cfg.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer d.tasks.AbortReservation(cfg.ID, startToken, taskEntryStarting)
 
 	var driverConfig TaskConfig
 	if err := cfg.DecodeDriverConfig(&driverConfig); err != nil {
@@ -303,9 +308,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 
 	switch runtime.GOOS {
 	case "linux":
-		return d.startTaskLinux(cfg, &driverConfig, handle, nixResult)
+		return d.startTaskLinux(cfg, &driverConfig, handle, nixResult, startToken)
 	case "darwin":
-		return d.startTaskDarwin(cfg, &driverConfig, handle, nixResult)
+		return d.startTaskDarwin(cfg, &driverConfig, handle, nixResult, startToken)
 	default:
 		return nil, nil, fmt.Errorf("unsupported platform: %s", runtime.GOOS)
 	}
@@ -335,7 +340,7 @@ func setDefaultEnv(env map[string]string, key string, value string) {
 	env[key] = value
 }
 
-func (d *Driver) finishStartTask(cfg *drivers.TaskConfig, handle *drivers.TaskHandle, exec executor.Executor, pluginClient *plugin.Client, ps *executor.ProcessState) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
+func (d *Driver) finishStartTask(cfg *drivers.TaskConfig, handle *drivers.TaskHandle, exec executor.Executor, pluginClient *plugin.Client, ps *executor.ProcessState, startToken uint64) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
 	h := &taskHandle{
 		exec:         exec,
 		pid:          ps.Pid,
@@ -360,7 +365,12 @@ func (d *Driver) finishStartTask(cfg *drivers.TaskConfig, handle *drivers.TaskHa
 		return nil, nil, fmt.Errorf("failed to set driver state: %v", err)
 	}
 
-	d.tasks.Set(cfg.ID, h)
+	if err := d.tasks.Commit(cfg.ID, startToken, taskEntryStarting, h); err != nil {
+		d.logger.Error("failed to commit task handle", "task_id", cfg.ID, "error", err)
+		_ = exec.Shutdown("", 0)
+		pluginClient.Kill()
+		return nil, nil, fmt.Errorf("failed to commit task handle: %w", err)
+	}
 	go h.run()
 	return handle, nil, nil
 }

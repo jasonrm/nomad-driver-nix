@@ -39,7 +39,7 @@ func (d *Driver) newExecutorConfig(cfg *drivers.TaskConfig, fsIsolation bool) *e
 	}
 }
 
-func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfig, handle *drivers.TaskHandle, nixResult *NixPrepResult) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
+func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfig, handle *drivers.TaskHandle, nixResult *NixPrepResult, startToken uint64) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
 	// On Linux the driver advertises FSIsolationChroot, so Nomad fills env
 	// vars (NOMAD_TASK_DIR etc.) with chroot-relative paths. Honoring a
 	// per-task sandbox=false would skip the chroot and leave those env vars
@@ -237,10 +237,10 @@ func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfi
 		return nil, nil, fmt.Errorf("failed to launch command with executor: %v", err)
 	}
 
-	return d.finishStartTask(cfg, handle, exec, pluginClient, ps)
+	return d.finishStartTask(cfg, handle, exec, pluginClient, ps, startToken)
 }
 
-func (d *Driver) startTaskDarwin(cfg *drivers.TaskConfig, driverConfig *TaskConfig, handle *drivers.TaskHandle, nixResult *NixPrepResult) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
+func (d *Driver) startTaskDarwin(cfg *drivers.TaskConfig, driverConfig *TaskConfig, handle *drivers.TaskHandle, nixResult *NixPrepResult, startToken uint64) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
 	executorConfig := d.newExecutorConfig(cfg, false)
 
 	exec, pluginClient, err := executor.CreateExecutor(
@@ -332,5 +332,5 @@ func (d *Driver) startTaskDarwin(cfg *drivers.TaskConfig, driverConfig *TaskConf
 		return nil, nil, fmt.Errorf("failed to launch command with executor: %v", err)
 	}
 
-	return d.finishStartTask(cfg, handle, exec, pluginClient, ps)
+	return d.finishStartTask(cfg, handle, exec, pluginClient, ps, startToken)
 }

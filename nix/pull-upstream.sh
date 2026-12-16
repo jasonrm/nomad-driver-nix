@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Update upstream exec driver files from the nomad repository.
+# Update upstream exec driver passthrough methods from the nomad repository.
 #
-# handle.go and state.go get a package rename only.
+# handle.go and state.go are maintained locally in nix/ (atomic taskStore
+# reservations and race-free ExitResult snapshots).
 # driver.go is transformed into driver_upstream.go with nix-overridden
 # declarations removed, so that only passthrough methods remain.
 
@@ -23,13 +24,6 @@ sed_in_place() {
     fi
 }
 
-# handle.go and state.go: package rename only
-for f in handle.go state.go; do
-    curl -fsSL "${BASE_URL}/${f}" -o "${f}"
-    sed_in_place 's/^package exec$/package nix/' "${f}"
-    echo "  ${f} updated"
-done
-
 # driver.go -> driver_upstream.go
 # Download, rename package, then strip declarations that nix overrides.
 curl -fsSL "${BASE_URL}/driver.go" -o driver_upstream.go
@@ -40,8 +34,8 @@ sed_in_place 's/^package exec$/package nix/' driver_upstream.go
 sed_in_place '/^package nix$/i\
 // This file contains upstream exec driver methods that are used as-is by the\
 // nix driver. It is generated from the upstream nomad exec driver and should\
-// only need a package rename, pruning of nix-overridden declarations, and the\
-// recovery logging adjustment in pull-upstream.sh when updating.\
+// only need a package rename and pruning of nix-overridden declarations in\
+// pull-upstream.sh when updating.\
 ' driver_upstream.go
 
 # Remove declarations that nix overrides.
@@ -69,34 +63,33 @@ del_between '^func (tc \*TaskConfig) validate' '^}$' driver_upstream.go  # TaskC
 del_between '^// TaskState is the state' '^}$' driver_upstream.go  # TaskState struct
 del_between '^type UserIDValidator' '^}$' driver_upstream.go  # UserIDValidator interface
 
-# Delete function declarations that nix overrides
-del_between '^// NewExecDriver' '^}$' driver_upstream.go  # NewExecDriver
-del_between '^func (d \*Driver) PluginInfo' '^}$' driver_upstream.go
-del_between '^func (d \*Driver) ConfigSchema' '^}$' driver_upstream.go
-del_between '^func (d \*Driver) SetConfig' '^}$' driver_upstream.go
-del_between '^func (d \*Driver) TaskConfigSchema' '^}$' driver_upstream.go
-del_between '^// Capabilities is returned' '^}$' driver_upstream.go  # Capabilities
-del_between '^func (d \*Driver) Fingerprint' '^}$' driver_upstream.go
-del_between '^func (d \*Driver) handleFingerprint' '^}$' driver_upstream.go
-del_between '^func (d \*Driver) buildFingerprint' '^}$' driver_upstream.go
-del_between '^func (d \*Driver) StartTask' '^}$' driver_upstream.go
+# Delete function declarations that nix overrides, verifying each expected
+# method exists before pruning and is absent afterward (receiver-agnostic) so
+# upstream renames or receiver changes fail visibly.
+prune_method() {
+    local method="$1"
+    if ! grep -Eq "^func \(d \*Driver\) ${method}\(" driver_upstream.go; then
+        echo "ERROR: expected upstream method ${method} not found in driver_upstream.go" >&2
+        exit 1
+    fi
+    del_between "^func (d \*Driver) ${method}(" '^}$' driver_upstream.go
+    if grep -Eq "^func \([^)]+\) ${method}\(" driver_upstream.go; then
+        echo "ERROR: failed to prune overridden method ${method} from driver_upstream.go" >&2
+        exit 1
+    fi
+}
 
-# Nomad attempts recovery even for completed tasks. It logs failures for running
-# tasks itself, so the driver's reattachment diagnostic must not be error-level.
-# Fail visibly if upstream changes the statement instead of silently losing this fix.
-grep -Fq 'd.logger.Error("failed to reattach to executor", "error", err, "task_id", handle.Config.ID)' driver_upstream.go
-sed_in_place 's/d.logger.Error("failed to reattach to executor"/d.logger.Debug("failed to reattach to executor"/' driver_upstream.go
-sed_in_place '/d.logger.Debug("failed to reattach to executor"/i\
-		// Nomad also recovers completed tasks whose executors are already gone.\
-		// It logs recovery failures for running tasks itself; keep this diagnostic\
-		// at debug level so successful prestart/batch tasks do not emit errors.
-' driver_upstream.go
+del_between '^// NewExecDriver' '^}$' driver_upstream.go  # NewExecDriver
+sed_in_place '/^\/\/ Capabilities is returned/d' driver_upstream.go
+for overridden in PluginInfo ConfigSchema SetConfig TaskConfigSchema Capabilities Fingerprint handleFingerprint buildFingerprint StartTask RecoverTask DestroyTask; do
+    prune_method "${overridden}"
+done
 
 echo "  driver_upstream.go updated"
 
 # Run goimports to fix imports
 if command -v goimports &>/dev/null; then
-    goimports -w driver_upstream.go handle.go state.go
+    goimports -w driver_upstream.go
     echo "  goimports applied"
 else
     echo "  WARNING: goimports not found, imports may need manual cleanup"

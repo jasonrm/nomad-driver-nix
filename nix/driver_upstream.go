@@ -3,8 +3,8 @@
 
 // This file contains upstream exec driver methods that are used as-is by the
 // nix driver. It is generated from the upstream nomad exec driver and should
-// only need a package rename, pruning of nix-overridden declarations, and the
-// recovery logging adjustment in pull-upstream.sh when updating.
+// only need a package rename and pruning of nix-overridden declarations in
+// pull-upstream.sh when updating.
 
 package nix
 
@@ -15,9 +15,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/consul-template/signals"
-	"github.com/hashicorp/nomad/drivers/shared/executor"
 	"github.com/hashicorp/nomad/plugins/drivers"
-	pstructs "github.com/hashicorp/nomad/plugins/shared/structs"
 )
 
 // setFingerprintSuccess marks the driver as having fingerprinted successfully
@@ -40,64 +38,6 @@ func (d *Driver) fingerprintSuccessful() bool {
 	d.fingerprintLock.Lock()
 	defer d.fingerprintLock.Unlock()
 	return d.fingerprintSuccess == nil || *d.fingerprintSuccess
-}
-
-func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
-	if handle == nil {
-		return fmt.Errorf("handle cannot be nil")
-	}
-
-	// If already attached to handle there's nothing to recover.
-	if _, ok := d.tasks.Get(handle.Config.ID); ok {
-		d.logger.Trace("nothing to recover; task already exists",
-			"task_id", handle.Config.ID,
-			"task_name", handle.Config.Name,
-		)
-		return nil
-	}
-
-	// Handle doesn't already exist, try to reattach
-	var taskState TaskState
-	if err := handle.GetDriverState(&taskState); err != nil {
-		d.logger.Error("failed to decode task state from handle", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to decode task state from handle: %v", err)
-	}
-
-	// Create client for reattached executor
-	plugRC, err := pstructs.ReattachConfigToGoPlugin(taskState.ReattachConfig)
-	if err != nil {
-		d.logger.Error("failed to build ReattachConfig from task state", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to build ReattachConfig from task state: %v", err)
-	}
-
-	exec, pluginClient, err := executor.ReattachToExecutor(
-		plugRC,
-		d.logger.With("task_name", handle.Config.Name, "alloc_id", handle.Config.AllocID),
-		d.compute,
-	)
-	if err != nil {
-		// Nomad also recovers completed tasks whose executors are already gone.
-		// It logs recovery failures for running tasks itself; keep this diagnostic
-		// at debug level so successful prestart/batch tasks do not emit errors.
-		d.logger.Debug("failed to reattach to executor", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to reattach to executor: %v", err)
-	}
-
-	h := &taskHandle{
-		exec:         exec,
-		pid:          taskState.Pid,
-		pluginClient: pluginClient,
-		taskConfig:   taskState.TaskConfig,
-		procState:    drivers.TaskStateRunning,
-		startedAt:    taskState.StartedAt,
-		exitResult:   &drivers.ExitResult{},
-		logger:       d.logger,
-	}
-
-	d.tasks.Set(taskState.TaskConfig.ID, h)
-
-	go h.run()
-	return nil
 }
 
 func (d *Driver) WaitTask(ctx context.Context, taskID string) (<-chan *drivers.ExitResult, error) {
@@ -156,28 +96,6 @@ func (d *Driver) StopTask(taskID string, timeout time.Duration, signal string) e
 		return fmt.Errorf("executor Shutdown failed: %v", err)
 	}
 
-	return nil
-}
-
-func (d *Driver) DestroyTask(taskID string, force bool) error {
-	handle, ok := d.tasks.Get(taskID)
-	if !ok {
-		return drivers.ErrTaskNotFound
-	}
-
-	if handle.IsRunning() && !force {
-		return fmt.Errorf("cannot destroy running task")
-	}
-
-	if !handle.pluginClient.Exited() {
-		if err := handle.exec.Shutdown("", 0); err != nil {
-			handle.logger.Error("destroying executor failed", "error", err)
-		}
-
-		handle.pluginClient.Kill()
-	}
-
-	d.tasks.Delete(taskID)
 	return nil
 }
 
