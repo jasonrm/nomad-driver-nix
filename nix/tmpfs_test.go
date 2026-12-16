@@ -3937,10 +3937,17 @@ func TestLinuxDefaultTmpfsStagingBaseDir(t *testing.T) {
 	}
 }
 
+type modeOverrideFileInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (f modeOverrideFileInfo) Mode() os.FileMode { return f.mode }
+
 func TestValidateStagingBaseDir_RejectsUnsafeBaseDirs(t *testing.T) {
 	specs := []tmpfsMountSpec{{Target: "/tmp", Data: "mode=1777"}}
 
-	assertRejected := func(t *testing.T, baseDir string, ops tmpfsMountOps, wantSubstr string) {
+	assertRejected := func(t *testing.T, baseDir string, ops tmpfsMountOps, wantSubstr string, extraSubstrs ...string) {
 		t.Helper()
 		var mountCalled, unmountCalled bool
 		ops.mount = func(string, string, string, uintptr, string) error {
@@ -3955,12 +3962,23 @@ func TestValidateStagingBaseDir_RejectsUnsafeBaseDirs(t *testing.T) {
 		ops.isGone = func(error) bool { return false }
 		ops.readMountInfo = func() (string, error) { return "", nil }
 
-		if _, _, err := mountTmpfsSpecsWithReaper(baseDir, specs, ops, nil); err == nil || !strings.Contains(err.Error(), wantSubstr) {
-			t.Fatalf("mountTmpfsSpecsWithReaper(%q): expected error containing %q, got %v", baseDir, wantSubstr, err)
+		wantAll := append([]string{wantSubstr}, extraSubstrs...)
+		checkErr := func(op string, err error) {
+			t.Helper()
+			if err == nil {
+				t.Fatalf("%s(%q): expected error containing %q, got nil", op, baseDir, wantAll)
+			}
+			for _, sub := range wantAll {
+				if !strings.Contains(err.Error(), sub) {
+					t.Fatalf("%s(%q): expected error containing %q, got %v", op, baseDir, sub, err)
+				}
+			}
 		}
-		if err := reconcileOrphanedTmpfsMounts(context.Background(), baseDir, nil, ops, hclog.NewNullLogger()); err == nil || !strings.Contains(err.Error(), wantSubstr) {
-			t.Fatalf("reconcileOrphanedTmpfsMounts(%q): expected error containing %q, got %v", baseDir, wantSubstr, err)
-		}
+
+		_, _, mountErr := mountTmpfsSpecsWithReaper(baseDir, specs, ops, nil)
+		checkErr("mountTmpfsSpecsWithReaper", mountErr)
+		reconcileErr := reconcileOrphanedTmpfsMounts(context.Background(), baseDir, nil, ops, hclog.NewNullLogger())
+		checkErr("reconcileOrphanedTmpfsMounts", reconcileErr)
 		if mountCalled || unmountCalled {
 			t.Fatalf("unsafe base dir must abort before mount/unmount syscalls (mount=%v unmount=%v)", mountCalled, unmountCalled)
 		}
@@ -3982,9 +4000,7 @@ func TestValidateStagingBaseDir_RejectsUnsafeBaseDirs(t *testing.T) {
 	t.Run("rejects non-0700 and special-bit baseDir modes with path and uid context", func(t *testing.T) {
 		for _, mode := range []os.FileMode{
 			0o777, 0o770, 0o755, 0o750, 0o720,
-			os.ModeSetgid | 0o700,
 			os.ModeSticky | 0o700,
-			os.ModeSetuid | 0o700,
 		} {
 			dir := filepath.Join(t.TempDir(), fmt.Sprintf("mode-%v", mode))
 			if err := os.Mkdir(dir, 0o700); err != nil {
@@ -3994,16 +4010,85 @@ func TestValidateStagingBaseDir_RejectsUnsafeBaseDirs(t *testing.T) {
 			if err := os.Chmod(dir, mode); err != nil {
 				t.Fatal(err)
 			}
-			fi, err := os.Lstat(dir)
-			if err != nil {
+			assertRejected(t, dir, tmpfsMountOps{}, dir, "unsafe mode", "uid=")
+		}
+
+		// Nix Linux sandboxes (filter-syscalls) block chmod with S_ISUID/S_ISGID
+		// with EPERM, and non-root kernels silently strip setuid on directories,
+		// so inject setuid/setgid modes via ops.lstat while preserving the real
+		// FileInfo metadata (including Sys/UID).
+		const modeMask = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+		for _, mode := range []os.FileMode{
+			os.ModeSetgid | 0o700,
+			os.ModeSetuid | 0o700,
+			os.ModeSetuid | os.ModeSetgid | os.ModeSticky | 0o700,
+		} {
+			dir := filepath.Join(t.TempDir(), fmt.Sprintf("mode-%v", mode))
+			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if fi.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0o700 {
-				// Some filesystems silently strip setuid on directories for non-root.
+			overrideMode := mode
+			ops := tmpfsMountOps{
+				lstat: func(p string) (os.FileInfo, error) {
+					fi, err := os.Lstat(p)
+					if err != nil {
+						return nil, err
+					}
+					if p == dir {
+						return modeOverrideFileInfo{
+							FileInfo: fi,
+							mode:     (fi.Mode() &^ modeMask) | overrideMode,
+						}, nil
+					}
+					return fi, nil
+				},
+			}
+			assertRejected(t, dir, ops, dir, "unsafe mode", "uid=")
+		}
+	})
+
+	t.Run("accepts only exact 0700 across all 12-bit Unix modes", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "exact-mode-matrix")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		baseFI, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const modeMask = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+		preservedType := baseFI.Mode() &^ modeMask
+
+		for m := 0; m <= 0o7777; m++ {
+			goMode := os.FileMode(m & 0o777)
+			if m&0o4000 != 0 {
+				goMode |= os.ModeSetuid
+			}
+			if m&0o2000 != 0 {
+				goMode |= os.ModeSetgid
+			}
+			if m&0o1000 != 0 {
+				goMode |= os.ModeSticky
+			}
+			fi := modeOverrideFileInfo{
+				FileInfo: baseFI,
+				mode:     preservedType | goMode,
+			}
+			err := validateStagingBaseInfo(dir, fi, tmpfsMountOps{})
+			if m == 0o700 {
+				if err != nil {
+					t.Fatalf("mode 0%04o: expected nil, got %v", m, err)
+				}
 				continue
 			}
-			assertRejected(t, dir, tmpfsMountOps{}, "unsafe mode")
-			assertRejected(t, dir, tmpfsMountOps{}, "uid=")
+			if err == nil {
+				t.Fatalf("mode 0%04o (%v): expected rejection, got nil", m, goMode)
+			}
+			for _, sub := range []string{dir, "unsafe mode", "uid="} {
+				if !strings.Contains(err.Error(), sub) {
+					t.Fatalf("mode 0%04o (%v): expected error containing %q, got %v", m, goMode, sub, err)
+				}
+			}
 		}
 	})
 
