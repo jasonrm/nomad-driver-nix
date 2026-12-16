@@ -176,6 +176,34 @@ func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfi
 		return nil, nil, err
 	}
 
+	execMounts := cfg.Mounts
+	if len(driverConfig.Tmpfs) > 0 {
+		tmpfsSpecs, err := prepareTmpfsSpecs(driverConfig.Tmpfs, driverConfig.Bind, driverConfig.BindReadOnly)
+		if err != nil {
+			pluginClient.Kill()
+			return nil, nil, fmt.Errorf("failed to prepare tmpfs mounts: %v", err)
+		}
+		if err := validateTmpfsAgainstMounts(cfg.Mounts, tmpfsSpecs); err != nil {
+			pluginClient.Kill()
+			return nil, nil, fmt.Errorf("failed to validate tmpfs mounts: %v", err)
+		}
+		tmpfsMounts, cleanupTmpfs, err := mountTmpfsMounts(tmpfsSpecs)
+		if err != nil {
+			pluginClient.Kill()
+			return nil, nil, fmt.Errorf("failed to mount tmpfs: %v", err)
+		}
+		// Unmount the host staging directories as soon as exec.Launch has cloned
+		// them into the container's private mount namespace (or on launch error).
+		defer func() {
+			if err := cleanupWithRetry(cleanupTmpfs, tmpfsCleanupRetryAttempts, tmpfsCleanupRetryBackoff, nil); err != nil {
+				d.logger.Warn("failed to clean up tmpfs staging mounts", "error", err)
+			}
+		}()
+
+		execMounts = mergeExecMounts(cfg.Mounts, tmpfsMounts)
+		d.logger.Info("adding tmpfs mounts", "tmpfs_count", len(tmpfsMounts))
+	}
+
 	execCmd := &executor.ExecCommand{
 		Cmd:              cmd,
 		Args:             driverConfig.Args,
@@ -187,7 +215,7 @@ func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfi
 		TaskDir:          cfg.TaskDir().Dir,
 		StdoutPath:       cfg.StdoutPath,
 		StderrPath:       cfg.StderrPath,
-		Mounts:           cfg.Mounts,
+		Mounts:           execMounts,
 		Devices:          cfg.Devices,
 		NetworkIsolation: cfg.NetworkIsolation,
 		ModePID:          isolationMode(d.config.DefaultModePID, driverConfig.ModePID),
@@ -241,6 +269,9 @@ func (d *Driver) startTaskDarwin(cfg *drivers.TaskConfig, driverConfig *TaskConf
 	}
 	if len(driverConfig.CapAdd) > 0 || len(driverConfig.CapDrop) > 0 {
 		d.logger.Warn("cap_add/cap_drop are ignored on macOS")
+	}
+	if len(driverConfig.Tmpfs) > 0 {
+		d.logger.Warn("tmpfs is ignored on macOS", "count", len(driverConfig.Tmpfs))
 	}
 
 	// Set PATH to the nix profile's bin directory only

@@ -213,6 +213,13 @@ task "example" {
     bind_read_only = [{ "/data/config" = "/config" }]
 
     # Linux-only (ignored on macOS with a warning)
+    tmpfs {
+      target   = "/tmp"
+      size     = "64m"   # optional; bytes, binary unit (k/m/g/t), or 1-100%
+      mode     = "1777"  # optional octal permissions (default: "1777")
+      readonly = false   # optional (default: false)
+      noexec   = false   # optional (default: false)
+    }
     pid_mode = "private"
     ipc_mode = "private"
     cap_add  = ["net_bind_service"]
@@ -230,6 +237,7 @@ task "example" {
 | `sandbox` | `bool` | no | `true` | macOS: enable `sandbox-exec` file access restriction |
 | `bind` | `list(map(string))` | no | `[]` | Read-write host bind mounts (`{ "/host/path" = "/container/path" }`) |
 | `bind_read_only` | `list(map(string))` | no | `[]` | Read-only host bind mounts |
+| `tmpfs { }` | repeatable block | no | `[]` | Linux-only: tmpfs mounts (`target`, optional `size`, `mode` default `"1777"`, `readonly`, `noexec`; always mounted `nosuid,nodev`) |
 | `pid_mode` | `string` | no | *(agent default)* | Linux-only: PID namespace mode (`"private"` or `"host"`) |
 | `ipc_mode` | `string` | no | *(agent default)* | Linux-only: IPC namespace mode (`"private"` or `"host"`) |
 | `cap_add` | `list(string)` | no | `[]` | Linux-only: additional Linux capabilities |
@@ -429,6 +437,7 @@ nix store gc
 | Cgroup resource limits | Yes | No |
 | Root required | Yes | No |
 | Capabilities (cap_add/drop) | Yes | Ignored |
+| tmpfs mounts | Yes | Ignored |
 
 ## How it works
 

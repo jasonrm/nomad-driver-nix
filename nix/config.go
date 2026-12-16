@@ -120,6 +120,7 @@ type TaskConfig struct {
 	Args         []string           `codec:"args"`
 	Bind         hclutils.MapStrStr `codec:"bind"`
 	BindReadOnly hclutils.MapStrStr `codec:"bind_read_only"`
+	Tmpfs        []TmpfsConfig      `codec:"tmpfs"`
 	ModePID      string             `codec:"pid_mode"`
 	ModeIPC      string             `codec:"ipc_mode"`
 	Nixpkgs      string             `codec:"nixpkgs"`
@@ -151,6 +152,10 @@ func (tc *TaskConfig) validate(dc *Config) error {
 		badDrops := supported.Difference(capabilities.New(tc.CapDrop))
 		if !badDrops.Empty() {
 			return fmt.Errorf("cap_drop configured with capabilities not supported by system: %s", badDrops)
+		}
+
+		if err := validateTmpfsConfigs(tc.Tmpfs, tc.Bind, tc.BindReadOnly); err != nil {
+			return err
 		}
 	}
 
