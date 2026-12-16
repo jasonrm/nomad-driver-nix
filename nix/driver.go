@@ -158,6 +158,7 @@ type Driver struct {
 	config         Config
 	nomadConfig    *base.ClientDriverConfig
 	tasks          *taskStore
+	tmpfsReaper    *tmpfsReaper
 	ctx            context.Context
 	signalShutdown context.CancelFunc
 	logger         hclog.Logger
@@ -172,9 +173,12 @@ type Driver struct {
 func NewPlugin(logger hclog.Logger) drivers.DriverPlugin {
 	ctx, cancel := context.WithCancel(context.Background())
 	logger = logger.Named(pluginName)
+	reaper := newTmpfsReaper(ctx, logger, defaultTmpfsStagingBaseDir())
+	reaper.startStartupSweep()
 	return &Driver{
 		eventer:        eventer.NewEventer(ctx, logger),
 		tasks:          newTaskStore(),
+		tmpfsReaper:    reaper,
 		ctx:            ctx,
 		signalShutdown: cancel,
 		logger:         logger,

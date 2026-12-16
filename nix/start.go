@@ -191,18 +191,14 @@ func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfi
 			pluginClient.Kill()
 			return nil, nil, fmt.Errorf("failed to validate tmpfs mounts: %v", err)
 		}
-		tmpfsMounts, cleanupTmpfs, err := mountTmpfsMounts(tmpfsSpecs)
+		tmpfsMounts, cleanupTmpfs, err := mountTmpfsMountsWithReaper(tmpfsSpecs, d.tmpfsReaper)
 		if err != nil {
 			pluginClient.Kill()
 			return nil, nil, fmt.Errorf("failed to mount tmpfs: %v", err)
 		}
 		// Unmount the host staging directories as soon as exec.Launch has cloned
 		// them into the container's private mount namespace (or on launch error).
-		defer func() {
-			if err := cleanupWithRetry(cleanupTmpfs, tmpfsCleanupRetryAttempts, tmpfsCleanupRetryBackoff, nil); err != nil {
-				d.logger.Warn("failed to clean up tmpfs staging mounts", "error", err)
-			}
-		}()
+		defer cleanupOrEnqueueTmpfs(d.tmpfsReaper, tmpfsMounts, cleanupTmpfs, d.logger)
 
 		execMounts = mergeExecMounts(cfg.Mounts, tmpfsMounts)
 		d.logger.Info("adding tmpfs mounts", "tmpfs_count", len(tmpfsMounts))

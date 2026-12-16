@@ -5,6 +5,8 @@ package nix
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -30,6 +32,13 @@ func TestLinuxTmpfsMountOps_ConstantsAndPredicates(t *testing.T) {
 	}
 	if ops.isGone(syscall.EBUSY) {
 		t.Fatal("expected EBUSY not to match isGone")
+	}
+	if ops.rmdir == nil || ops.tryLockFile == nil || ops.unlockAndClose == nil {
+		t.Fatal("expected rmdir and flock helpers to be configured")
+	}
+	mountInfo, err := ops.readMountInfo()
+	if err != nil || mountInfo == "" {
+		t.Fatalf("expected non-empty /proc/self/mountinfo, err=%v", err)
 	}
 }
 
@@ -85,6 +94,16 @@ func TestMountTmpfsMounts_RealLinux(t *testing.T) {
 	}
 
 	stagingRoot := filepath.Dir(mounts[0].HostPath)
+	if filepath.Dir(stagingRoot) != defaultTmpfsStagingBaseDir() {
+		t.Fatalf("stagingRoot %q not inside driver staging base dir %q", stagingRoot, defaultTmpfsStagingBaseDir())
+	}
+	ownerPIDBytes, err := os.ReadFile(filepath.Join(stagingRoot, tmpfsOwnerPIDFile))
+	if err != nil {
+		t.Fatalf("read %s: %v", tmpfsOwnerPIDFile, err)
+	}
+	if strings.TrimSpace(string(ownerPIDBytes)) != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("unexpected %s content: %q", tmpfsOwnerPIDFile, string(ownerPIDBytes))
+	}
 	mountInfoBytes, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		t.Fatalf("read /proc/self/mountinfo: %v", err)
