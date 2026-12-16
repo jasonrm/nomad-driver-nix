@@ -6,25 +6,25 @@ Tracked findings from `state-machine-audit` (ranked by persistence impact).
 
 > Parallelization note: **#1** and **#4** both modify `nixBuildProfile` in `nix/nix.go` (combine into one track); **#2** (`nix/tmpfs*.go`, `nix/start.go`, `Driver` init in `nix/driver.go`) and **#7** (`nix/fingerprint.go`) are disjoint and safe to run in parallel.
 
-- [ ] **#1 (`nix`) — Permanent deadlock in `nixBuildProfile` on >1 MiB stderr line**
-  - Files: `nix/nix.go` (`nixBuildProfile`)
+- [x] **#1 (`nix`) — Permanent deadlock in `nixBuildProfile` on >1 MiB stderr line**
+  - Files: `nix/nix.go`, `nix/nix_test.go`
   - Issue: `bufio.Scanner` (1 MiB cap) stops early on `bufio.ErrTooLong` without checking `scanner.Err()` or draining `stderrPipe`, then `cmd.Wait()` deadlocks against `nix` blocked on stderr pipe write.
-  - Fix: Replace `bufio.Scanner` with `bufio.Reader` (`ReadLine`/bounded accumulation + discard remainder) so `stderrPipe` always drains to EOF; check read errors.
+  - Fix: Replaced `bufio.Scanner` with streaming `bufio.Reader.ReadSlice('\n')` (`readBoundedLine` + `parseNixStderrWithLimit`) draining `stderrPipe` to EOF with bounded line/error/pending buffers, explicit read-error propagation + process-group cancel, and a 64 KiB `boundedBuffer` for `nixRequisites` stderr.
 
-- [ ] **#2 (`nix`) — Host tmpfs staging mounts & kernel RAM leak on crash or cleanup retry exhaustion**
-  - Files: `nix/start.go`, `nix/tmpfs.go`, `nix/tmpfs_linux.go`, `nix/tmpfs_stub.go`, `nix/driver.go`
+- [x] **#2 (`nix`) — Host tmpfs staging mounts & kernel RAM leak on crash or cleanup retry exhaustion**
+  - Files: `nix/start.go`, `nix/tmpfs.go`, `nix/tmpfs_linux.go`, `nix/tmpfs_stub.go`, `nix/tmpfs_unix.go`, `nix/tmpfs_nonunix.go`, `nix/driver.go`
   - Issue: `/tmp/nomad-nix-tmpfs-*` staging mounts are tracked only in a stack-local `defer` with 3×50ms retry that logs and drops the closure on failure; plugin crash mid-`Launch` or retry exhaustion permanently leaks host mounts and pins container tmpfs RAM until reboot.
-  - Fix: Stage under a driver-owned directory with owner-PID/lifecycle marker, sweep stale/unreferenced staging mounts on driver startup, and hand failed `cleanupTmpfs` closures to a bounded background reaper tied to `d.ctx`.
+  - Fix: Stage under a driver-owned directory (`/run/nomad-driver-nix-tmpfs` on Linux with verified `0700`/euid) with lifetime-held `flock` on `.owner-pid`, sweep orphaned staging mounts on driver startup via fd-anchored `openat`/`unlinkat(AT_REMOVEDIR)` + `UMOUNT_NOFOLLOW`, and hand failed cleanups to an admission-bounded `tmpfsReaper` tied to `d.ctx`.
 
-- [ ] **#4 (`nix`) — Uncancellable `nix` subprocesses survive plugin shutdown & race Nomad's `StartTask` retry**
-  - Files: `nix/nix.go`, `nix/driver.go`
+- [x] **#4 (`nix`) — Uncancellable `nix` subprocesses survive plugin shutdown & race Nomad's `StartTask` retry**
+  - Files: `nix/nix.go`, `nix/nix_proc_linux.go`, `nix/nix_proc_bsd.go`, `nix/driver.go`
   - Issue: `nixBuildProfile` and `nixRequisites` use `exec.Command` without `d.ctx` or process-group teardown; on `ErrPluginShutdown`, Nomad immediately respawns the plugin and retries `StartTask` on the same `taskDir` while the old `nix` process still mutates `current-profile*`.
-  - Fix: Use `exec.CommandContext(d.ctx, ...)` with process-group isolation (`Setpgid`, plus `Pdeathsig` on Linux), terminate the process group on cancellation/exit, build into a per-attempt profile path, and atomically swap symlinks after build completion.
+  - Fix: Thread `d.ctx` with `Setpgid` (+ Linux `Pdeathsig` with `runtime.LockOSThread`), pre-reap non-reaping leader observation (`waitid`/`kqueue`) + process-group `SIGTERM`->`SIGKILL`, per-attempt profile staging under `flock`, and single-switch `local/nix-profile` publication with fail-safe GC-root pruning.
 
-- [ ] **#7 (`nix`) — `buildFingerprint` unconditionally overwrites `fingerprintLinux` failure state**
-  - Files: `nix/fingerprint.go`
+- [x] **#7 (`nix`) — `buildFingerprint` unconditionally overwrites `fingerprintLinux` failure state**
+  - Files: `nix/fingerprint.go`, `nix/fingerprint_test.go`
   - Issue: On non-root Linux, `fingerprintLinux` calls `d.setFingerprintFailure()` and returns, then `buildFingerprint` immediately calls `d.setFingerprintSuccess()`, leaving `d.fingerprintSuccess` stuck `true`.
-  - Fix: Only call `d.setFingerprintSuccess()` when `fp.Health == drivers.HealthStateHealthy` (or have `fingerprintLinux` return success bool).
+  - Fix: Split `detectFingerprint` from `buildFingerprintWith` so `d.setFingerprintSuccess()` / `d.setFingerprintFailure()` execute in one authoritative place based on `fp.Health == drivers.HealthStateHealthy`.
 
 ## Remaining Findings (`upstream-synced` / Mixed)
 
