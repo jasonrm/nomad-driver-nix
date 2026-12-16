@@ -21,7 +21,7 @@ buildGoModule (finalAttrs: {
     ];
   };
 
-  vendorHash = "sha256-/12rGg+wuRDP7iBjnQcInZxBqC8d0+kAC+hkVWTrSqA=";
+  vendorHash = "sha256-cQK+dAi4MWV9PFC9u0qzP8/4lG02WfpS4rVyC7ua4IY=";
 
   # Apply after buildGoModule installs vendor/, not while producing goModules.
   # This keeps the dependency hash unchanged and patches only our binary.
@@ -34,7 +34,7 @@ buildGoModule (finalAttrs: {
 
   subPackages = [ "." ];
   postCheck = ''
-    NOMAD_TEST_PATCHED_EXECUTOR=1 go test -timeout 2m ./patches
+    NOMAD_TEST_PATCHED_EXECUTOR=1 go test -timeout 2m ./nix ./patches
   '';
 
   ldflags = [

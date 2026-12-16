@@ -29,6 +29,16 @@ func envKeys(env []string) []string {
 	return keys
 }
 
+func (d *Driver) newExecutorConfig(cfg *drivers.TaskConfig, fsIsolation bool) *executor.ExecutorConfig {
+	return &executor.ExecutorConfig{
+		AllocDir:    cfg.AllocDir,
+		LogFile:     filepath.Join(cfg.TaskDir().Dir, "executor.out"),
+		LogLevel:    "debug",
+		FSIsolation: fsIsolation,
+		Compute:     d.compute,
+	}
+}
+
 func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfig, handle *drivers.TaskHandle, nixResult *NixPrepResult) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
 	// On Linux the driver advertises FSIsolationChroot, so Nomad fills env
 	// vars (NOMAD_TASK_DIR etc.) with chroot-relative paths. Honoring a
@@ -38,13 +48,7 @@ func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfi
 		d.logger.Warn("ignoring sandbox=false on Linux; chroot is required for correct task env paths",
 			"task_name", handle.Config.Name, "alloc_id", handle.Config.AllocID)
 	}
-	pluginLogFile := filepath.Join(cfg.TaskDir().Dir, "executor.out")
-	executorConfig := &executor.ExecutorConfig{
-		LogFile:     pluginLogFile,
-		LogLevel:    "debug",
-		FSIsolation: true,
-		Compute:     d.compute,
-	}
+	executorConfig := d.newExecutorConfig(cfg, true)
 
 	exec, pluginClient, err := executor.CreateExecutor(
 		d.logger.With("task_name", handle.Config.Name, "alloc_id", handle.Config.AllocID),
@@ -241,12 +245,7 @@ func (d *Driver) startTaskLinux(cfg *drivers.TaskConfig, driverConfig *TaskConfi
 }
 
 func (d *Driver) startTaskDarwin(cfg *drivers.TaskConfig, driverConfig *TaskConfig, handle *drivers.TaskHandle, nixResult *NixPrepResult) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
-	pluginLogFile := filepath.Join(cfg.TaskDir().Dir, "executor.out")
-	executorConfig := &executor.ExecutorConfig{
-		LogFile:  pluginLogFile,
-		LogLevel: "debug",
-		Compute:  d.compute,
-	}
+	executorConfig := d.newExecutorConfig(cfg, false)
 
 	exec, pluginClient, err := executor.CreateExecutor(
 		d.logger.With("task_name", handle.Config.Name, "alloc_id", handle.Config.AllocID),

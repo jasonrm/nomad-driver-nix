@@ -28,7 +28,7 @@
         };
       in
       let
-        nomad = pkgs.nomad_1_11;
+        nomad = pkgs.nomad_2_0;
         cgoEnabled = if pkgs.stdenv.isDarwin then "0" else "1";
 
         nomadDevConfig = pkgs.writeText "nomad-dev.hcl" ''

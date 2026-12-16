@@ -4,7 +4,7 @@ Not yet submitted upstream.
 
 ## Summary
 
-With Nomad v1.11.3's embedded Linux/cgo executor, host shutdown sends SIGTERM
+With Nomad v2.1.1's embedded Linux/cgo executor (also observed in v1.11.3), host shutdown sends SIGTERM
 to orphaned executors. `LibcontainerExecutor.catchSignals()` calls
 `Shutdown("SIGINT", 0)` and breaks out of its signal loop, but the standalone
 executor's `plugin.Serve()` continues running. The host waits for those PIDs

@@ -7,17 +7,26 @@ set -euo pipefail
 # driver.go is transformed into driver_upstream.go with nix-overridden
 # declarations removed, so that only passthrough methods remain.
 
-REF=v1.11.3
+REF=v2.1.1
 BASE_URL="https://github.com/hashicorp/nomad/raw/${REF}/drivers/exec"
 
 cd "$(dirname "$0")"
 
 echo "Fetching upstream exec driver @ ${REF}..."
 
+# Portable in-place sed (works with both GNU sed and macOS BSD sed)
+sed_in_place() {
+    if sed --version >/dev/null 2>&1; then
+        sed -i "$@"
+    else
+        sed -i '' "$@"
+    fi
+}
+
 # handle.go and state.go: package rename only
 for f in handle.go state.go; do
     curl -fsSL "${BASE_URL}/${f}" -o "${f}"
-    sed -i '' 's/^package exec$/package nix/' "${f}"
+    sed_in_place 's/^package exec$/package nix/' "${f}"
     echo "  ${f} updated"
 done
 
@@ -25,15 +34,14 @@ done
 # Download, rename package, then strip declarations that nix overrides.
 curl -fsSL "${BASE_URL}/driver.go" -o driver_upstream.go
 
-sed -i '' 's/^package exec$/package nix/' driver_upstream.go
+sed_in_place 's/^package exec$/package nix/' driver_upstream.go
 
-# Add header comment after package line
-sed -i '' '/^package nix$/a\
-\
+# Add header comment before package line
+sed_in_place '/^package nix$/i\
 // This file contains upstream exec driver methods that are used as-is by the\
 // nix driver. It is generated from the upstream nomad exec driver and should\
 // only need a package rename, pruning of nix-overridden declarations, and the\
-// recovery logging adjustment in pull-upstream.sh when updating.
+// recovery logging adjustment in pull-upstream.sh when updating.\
 ' driver_upstream.go
 
 # Remove declarations that nix overrides.
@@ -42,8 +50,8 @@ sed -i '' '/^package nix$/a\
 
 # Helper: delete lines between two patterns (inclusive)
 del_between() {
-    local start="$1" end="$2" file="$3"
-    sed -i '' "/${start}/,/${end}/d" "${file}"
+    local start="${1//\//\\/}" end="${2//\//\\/}" file="$3"
+    sed_in_place "/${start}/,/${end}/d" "${file}"
 }
 
 # Delete the const block (pluginName, fingerprintPeriod, taskHandleVersion)
@@ -75,8 +83,8 @@ del_between '^func (d \*Driver) StartTask' '^}$' driver_upstream.go
 # tasks itself, so the driver's reattachment diagnostic must not be error-level.
 # Fail visibly if upstream changes the statement instead of silently losing this fix.
 grep -Fq 'd.logger.Error("failed to reattach to executor", "error", err, "task_id", handle.Config.ID)' driver_upstream.go
-sed -i '' 's/d.logger.Error("failed to reattach to executor"/d.logger.Debug("failed to reattach to executor"/' driver_upstream.go
-sed -i '' '/d.logger.Debug("failed to reattach to executor"/i\
+sed_in_place 's/d.logger.Error("failed to reattach to executor"/d.logger.Debug("failed to reattach to executor"/' driver_upstream.go
+sed_in_place '/d.logger.Debug("failed to reattach to executor"/i\
 		// Nomad also recovers completed tasks whose executors are already gone.\
 		// It logs recovery failures for running tasks itself; keep this diagnostic\
 		// at debug level so successful prestart/batch tasks do not emit errors.

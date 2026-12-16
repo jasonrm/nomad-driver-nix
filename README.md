@@ -6,8 +6,8 @@ On Linux, tasks run inside libcontainer-based isolation (same mechanism as Nomad
 
 ## Requirements
 
-- [Go](https://golang.org/doc/install) 1.22+ (to build)
-- [Nomad](https://www.nomadproject.io/downloads.html) 1.11+ (to run)
+- [Go](https://golang.org/doc/install) 1.26.10+ (to build)
+- [Nomad](https://www.nomadproject.io/downloads.html) 2.0+ (to run)
 - [Nix](https://nixos.org/download.html) 2.11+ with flakes enabled
 
 ### Platform notes

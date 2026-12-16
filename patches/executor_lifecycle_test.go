@@ -27,8 +27,9 @@ func startTestExecutor(t *testing.T, isolated bool) (nomadexecutor.Executor, *pl
 	if isolated && os.Getenv("NOMAD_TEST_PATCHED_EXECUTOR") != "1" {
 		t.Skip("requires Nix build's patched vendor tree")
 	}
+	dir := t.TempDir()
 	config, err := json.Marshal(&nomadexecutor.ExecutorConfig{
-		LogFile: filepath.Join(t.TempDir(), "executor.out"), FSIsolation: isolated, LogLevel: "debug",
+		AllocDir: dir, LogFile: filepath.Join(dir, "executor.out"), FSIsolation: isolated, LogLevel: "debug",
 	})
 	if err != nil {
 		t.Fatal(err)
