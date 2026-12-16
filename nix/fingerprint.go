@@ -10,7 +10,35 @@ import (
 	pstructs "github.com/hashicorp/nomad/plugins/shared/structs"
 )
 
+type fingerprintEnv struct {
+	goos             string
+	getuid           func() int
+	lookPath         func(string) (string, error)
+	nixVersion       func() (string, error)
+	sandboxAvailable func() bool
+}
+
 func (d *Driver) buildFingerprint() *drivers.Fingerprint {
+	return d.buildFingerprintWith(fingerprintEnv{
+		goos:             runtime.GOOS,
+		getuid:           os.Getuid,
+		lookPath:         exec.LookPath,
+		nixVersion:       nixVersion,
+		sandboxAvailable: sandboxAvailable,
+	})
+}
+
+func (d *Driver) buildFingerprintWith(env fingerprintEnv) *drivers.Fingerprint {
+	fp := d.detectFingerprint(env)
+	if fp.Health == drivers.HealthStateHealthy {
+		d.setFingerprintSuccess()
+	} else {
+		d.setFingerprintFailure()
+	}
+	return fp
+}
+
+func (d *Driver) detectFingerprint(env fingerprintEnv) *drivers.Fingerprint {
 	fp := &drivers.Fingerprint{
 		Attributes:        map[string]*pstructs.Attribute{},
 		Health:            drivers.HealthStateHealthy,
@@ -18,19 +46,18 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 	}
 
 	// Check that nix is on PATH
-	nixPath, err := exec.LookPath("nix")
+	nixPath, err := env.lookPath("nix")
 	if err != nil {
 		fp.Health = drivers.HealthStateUnhealthy
 		fp.HealthDescription = "nix binary not found on PATH"
 		if d.fingerprintSuccessful() {
 			d.logger.Warn(fp.HealthDescription)
 		}
-		d.setFingerprintFailure()
 		return fp
 	}
 
 	// Report nix version
-	ver, err := nixVersion()
+	ver, err := env.nixVersion()
 	if err != nil {
 		d.logger.Warn("could not determine nix version", "error", err)
 	} else {
@@ -40,36 +67,32 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 	fp.Attributes["driver.nix"] = pstructs.NewBoolAttribute(true)
 	fp.Attributes["driver.nix.version"] = pstructs.NewStringAttribute(PluginVersion)
 	fp.Attributes["driver.nix.build_sha"] = pstructs.NewStringAttribute(PluginBuildSHA)
-	fp.Attributes["driver.nix.os_type"] = pstructs.NewStringAttribute(runtime.GOOS)
+	fp.Attributes["driver.nix.os_type"] = pstructs.NewStringAttribute(env.goos)
 	fp.Attributes["driver.nix.nix_path"] = pstructs.NewStringAttribute(nixPath)
 
-	switch runtime.GOOS {
+	switch env.goos {
 	case "linux":
-		d.fingerprintLinux(fp)
+		fingerprintLinux(fp, env.getuid)
 	case "darwin":
-		d.fingerprintDarwin(fp)
+		fingerprintDarwin(fp, env.sandboxAvailable)
 	default:
 		fp.Health = drivers.HealthStateUndetected
-		fp.HealthDescription = fmt.Sprintf("nix driver unsupported on %s", runtime.GOOS)
-		d.setFingerprintFailure()
-		return fp
+		fp.HealthDescription = fmt.Sprintf("nix driver unsupported on %s", env.goos)
 	}
 
-	d.setFingerprintSuccess()
 	return fp
 }
 
-func (d *Driver) fingerprintLinux(fp *drivers.Fingerprint) {
-	if os.Getuid() != 0 {
+func fingerprintLinux(fp *drivers.Fingerprint, getuid func() int) {
+	if getuid() != 0 {
 		fp.Health = drivers.HealthStateUndetected
 		fp.HealthDescription = "nix driver requires root on Linux for isolation"
-		d.setFingerprintFailure()
 		return
 	}
 	fp.Attributes["driver.nix.isolation"] = pstructs.NewStringAttribute("libcontainer")
 }
 
-func (d *Driver) fingerprintDarwin(fp *drivers.Fingerprint) {
+func fingerprintDarwin(fp *drivers.Fingerprint, sandboxAvailable func() bool) {
 	if sandboxAvailable() {
 		fp.Attributes["driver.nix.isolation"] = pstructs.NewStringAttribute("sandbox")
 	} else {
