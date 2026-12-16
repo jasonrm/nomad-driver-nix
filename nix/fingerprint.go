@@ -1,10 +1,12 @@
 package nix
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"time"
 
 	"github.com/hashicorp/nomad/plugins/drivers"
 	pstructs "github.com/hashicorp/nomad/plugins/shared/structs"
@@ -14,22 +16,81 @@ type fingerprintEnv struct {
 	goos             string
 	getuid           func() int
 	lookPath         func(string) (string, error)
-	nixVersion       func() (string, error)
+	nixVersion       func(context.Context) (string, error)
 	sandboxAvailable func() bool
 }
 
-func (d *Driver) buildFingerprint() *drivers.Fingerprint {
-	return d.buildFingerprintWith(fingerprintEnv{
+func defaultFingerprintEnv() fingerprintEnv {
+	return fingerprintEnv{
 		goos:             runtime.GOOS,
 		getuid:           os.Getuid,
 		lookPath:         exec.LookPath,
 		nixVersion:       nixVersion,
 		sandboxAvailable: sandboxAvailable,
-	})
+	}
+}
+
+func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, error) {
+	ch := make(chan *drivers.Fingerprint)
+	go d.handleFingerprintWith(ctx, ch, fingerprintPeriod, defaultFingerprintEnv())
+	return ch, nil
+}
+
+func (d *Driver) handleFingerprintWith(ctx context.Context, ch chan<- *drivers.Fingerprint, period time.Duration, env fingerprintEnv) {
+	defer close(ch)
+	if period <= 0 {
+		period = fingerprintPeriod
+	}
+
+	fpCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopDriverWatch := context.AfterFunc(d.ctx, cancel)
+	defer stopDriverWatch()
+	if ctx.Err() != nil || d.ctx.Err() != nil {
+		return
+	}
+
+	ticker := time.NewTimer(0)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-fpCtx.Done():
+			return
+		case <-d.ctx.Done():
+			return
+		case <-ticker.C:
+			ticker.Reset(period)
+			if fpCtx.Err() != nil || d.ctx.Err() != nil {
+				return
+			}
+			fp := d.buildFingerprintWithCtx(fpCtx, env)
+			if fp == nil || fpCtx.Err() != nil || d.ctx.Err() != nil {
+				return
+			}
+			select {
+			case <-fpCtx.Done():
+				return
+			case <-d.ctx.Done():
+				return
+			case ch <- fp:
+			}
+		}
+	}
 }
 
 func (d *Driver) buildFingerprintWith(env fingerprintEnv) *drivers.Fingerprint {
-	fp := d.detectFingerprint(env)
+	return d.buildFingerprintWithCtx(context.Background(), env)
+}
+
+func (d *Driver) buildFingerprintWithCtx(ctx context.Context, env fingerprintEnv) *drivers.Fingerprint {
+	if ctx.Err() != nil || (d.ctx != nil && d.ctx.Err() != nil) {
+		return nil
+	}
+	fp := d.detectFingerprint(ctx, env)
+	if ctx.Err() != nil || (d.ctx != nil && d.ctx.Err() != nil) {
+		return nil
+	}
 	if fp.Health == drivers.HealthStateHealthy {
 		d.setFingerprintSuccess()
 	} else {
@@ -38,7 +99,7 @@ func (d *Driver) buildFingerprintWith(env fingerprintEnv) *drivers.Fingerprint {
 	return fp
 }
 
-func (d *Driver) detectFingerprint(env fingerprintEnv) *drivers.Fingerprint {
+func (d *Driver) detectFingerprint(ctx context.Context, env fingerprintEnv) *drivers.Fingerprint {
 	fp := &drivers.Fingerprint{
 		Attributes:        map[string]*pstructs.Attribute{},
 		Health:            drivers.HealthStateHealthy,
@@ -57,9 +118,14 @@ func (d *Driver) detectFingerprint(env fingerprintEnv) *drivers.Fingerprint {
 	}
 
 	// Report nix version
-	ver, err := env.nixVersion()
+	if ctx.Err() != nil || (d.ctx != nil && d.ctx.Err() != nil) {
+		return fp
+	}
+	ver, err := env.nixVersion(ctx)
 	if err != nil {
-		d.logger.Warn("could not determine nix version", "error", err)
+		if ctx.Err() == nil && (d.ctx == nil || d.ctx.Err() == nil) {
+			d.logger.Warn("could not determine nix version", "error", err)
+		}
 	} else {
 		fp.Attributes["driver.nix.nix_version"] = pstructs.NewStringAttribute(ver)
 	}

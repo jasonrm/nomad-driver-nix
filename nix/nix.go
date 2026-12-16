@@ -32,6 +32,7 @@ const (
 	maxPendingMsgBytes       = 64 * 1024
 	maxLoggedLineBytes       = 4096
 	maxRequisitesStderrBytes = 64 * 1024
+	maxNixVersionOutputBytes = 4 * 1024
 )
 
 var (
@@ -41,6 +42,7 @@ var (
 	nixCancelGracePeriod      = 500 * time.Millisecond
 	nixPostKillPipeDrainGrace = 200 * time.Millisecond
 	commitLockPollInterval    = 10 * time.Millisecond
+	nixVersionTimeout         = 5 * time.Second
 
 	atomicSymlinkCounter atomic.Uint64
 
@@ -1270,16 +1272,134 @@ func nixRequisites(ctx context.Context, path string, opts *NixOptions) (*nixRequ
 	return result, nil
 }
 
-// nixVersion returns the installed nix version string.
-func nixVersion() (string, error) {
-	cmd := exec.Command("nix", "--version")
-	stdout := &bytes.Buffer{}
-	cmd.Stdout = stdout
-	if err := cmd.Run(); err != nil {
+// nixVersion returns the installed nix version string, bounded by ctx and
+// nixVersionTimeout with process-group cleanup on timeout or cancellation.
+func nixVersion(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("nix --version canceled: %w", err)
+	}
+
+	vCtx, cancelTimeout := context.WithTimeout(ctx, nixVersionTimeout)
+	defer cancelTimeout()
+
+	cmd := nixCommand("--version")
+	configureNixSubprocessAttr(cmd)
+
+	stdoutPipe, stdoutW, err := os.Pipe()
+	if err != nil {
+		return "", fmt.Errorf("failed to create stdout pipe: %w", err)
+	}
+	stderrPipe, stderrW, err := os.Pipe()
+	if err != nil {
+		_ = stdoutPipe.Close()
+		_ = stdoutW.Close()
+		return "", fmt.Errorf("failed to create stderr pipe: %w", err)
+	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
+
+	unlockThread := lockNixSubprocessThread()
+	defer unlockThread()
+
+	if err := vCtx.Err(); err != nil {
+		_ = stdoutPipe.Close()
+		_ = stdoutW.Close()
+		_ = stderrPipe.Close()
+		_ = stderrW.Close()
+		return "", fmt.Errorf("nix --version canceled: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = stdoutPipe.Close()
+		_ = stdoutW.Close()
+		_ = stderrPipe.Close()
+		_ = stderrW.Close()
 		return "", err
 	}
-	// Output is like "nix (Nix) 2.18.1"
-	out := strings.TrimSpace(stdout.String())
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	defer func() {
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+	}()
+	pid := cmd.Process.Pid
+
+	runCtx, cancelRun := context.WithCancel(vCtx)
+	defer cancelRun()
+
+	var closeOnce sync.Once
+	var closedPipesOnCancel atomic.Bool
+	closePipes := func(forCancel bool) {
+		if forCancel {
+			closedPipesOnCancel.Store(true)
+		}
+		closeOnce.Do(func() {
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+		})
+	}
+
+	pipeDone := make(chan struct{})
+	stdoutBuf := newBoundedBuffer(maxNixVersionOutputBytes)
+	stderrBuf := newBoundedBuffer(maxNixVersionOutputBytes)
+	var stdoutErr, stderrErr error
+	go func() {
+		defer close(pipeDone)
+		var ioWG sync.WaitGroup
+		ioWG.Add(2)
+		go func() {
+			defer ioWG.Done()
+			_, stdoutErr = io.Copy(stdoutBuf, stdoutPipe)
+			if stdoutErr != nil {
+				closePipes(false)
+				cancelRun()
+			}
+		}()
+		go func() {
+			defer ioWG.Done()
+			_, stderrErr = io.Copy(stderrBuf, stderrPipe)
+			if stderrErr != nil {
+				closePipes(false)
+				cancelRun()
+			}
+		}()
+		ioWG.Wait()
+	}()
+
+	watchDone, bothDone, getObserveErr := startProcessGroupWatcher(runCtx, cancelRun, pid, pipeDone, func() {
+		closePipes(true)
+	})
+	<-watchDone
+	<-bothDone
+
+	readErr := errors.Join(stdoutErr, stderrErr)
+	waitErr := waitNixCmdFn(cmd)
+	obsErr := getObserveErr()
+	if obsErr != nil {
+		if closedPipesOnCancel.Load() {
+			return "", fmt.Errorf("nix --version failed observing subprocess: %w", errors.Join(obsErr, waitErr))
+		}
+		return "", fmt.Errorf("nix --version failed observing subprocess: %w", errors.Join(readErr, obsErr, waitErr))
+	}
+	if vCtx.Err() != nil {
+		return "", fmt.Errorf("nix --version canceled: %w", vCtx.Err())
+	}
+	if readErr != nil && !closedPipesOnCancel.Load() {
+		return "", fmt.Errorf("nix --version pipe read failed: %w", errors.Join(readErr, waitErr))
+	}
+	if waitErr != nil {
+		if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+			return "", fmt.Errorf("nix --version failed: %s (%w)", msg, waitErr)
+		}
+		return "", waitErr
+	}
+
+	// Output is like "nix (Nix) 2.18.1" on the first line.
+	firstLine, _, _ := strings.Cut(stdoutBuf.String(), "\n")
+	out := strings.TrimSpace(firstLine)
 	parts := strings.Fields(out)
 	if len(parts) >= 3 {
 		return parts[len(parts)-1], nil

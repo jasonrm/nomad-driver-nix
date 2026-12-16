@@ -2,11 +2,14 @@ package nix
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/nomad/plugins/drivers"
@@ -62,7 +65,7 @@ func TestBuildFingerprint_LinuxNonRootNoClobber(t *testing.T) {
 		goos:             "linux",
 		getuid:           func() int { return 1000 },
 		lookPath:         func(string) (string, error) { return "/usr/bin/nix", nil },
-		nixVersion:       func() (string, error) { return "nix (Nix) 2.24.10", nil },
+		nixVersion:       func(context.Context) (string, error) { return "nix (Nix) 2.24.10", nil },
 		sandboxAvailable: func() bool { return false },
 	}
 	rootLinux := nonRootLinux
@@ -123,7 +126,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "linux",
 				getuid:           func() int { return 0 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateHealthy,
@@ -139,7 +142,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "linux",
 				getuid:           func() int { return 1000 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateUndetected,
@@ -154,7 +157,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "linux",
 				getuid:           func() int { return 65534 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateUndetected,
@@ -169,7 +172,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "darwin",
 				getuid:           func() int { return 501 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return true },
 			},
 			wantHealth:     drivers.HealthStateHealthy,
@@ -185,7 +188,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "darwin",
 				getuid:           func() int { return 501 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateHealthy,
@@ -201,7 +204,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "freebsd",
 				getuid:           func() int { return 0 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateUndetected,
@@ -216,7 +219,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "windows",
 				getuid:           func() int { return -1 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return nixVer, nil },
+				nixVersion:       func(context.Context) (string, error) { return nixVer, nil },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateUndetected,
@@ -231,7 +234,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "linux",
 				getuid:           func() int { return 0 },
 				lookPath:         func(string) (string, error) { return "", errors.New("not found") },
-				nixVersion:       func() (string, error) { return "", errors.New("should not be called") },
+				nixVersion:       func(context.Context) (string, error) { return "", errors.New("should not be called") },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateUnhealthy,
@@ -246,7 +249,7 @@ func TestBuildFingerprint_PlatformMatrix(t *testing.T) {
 				goos:             "linux",
 				getuid:           func() int { return 0 },
 				lookPath:         func(string) (string, error) { return nixPath, nil },
-				nixVersion:       func() (string, error) { return "", errors.New("exit status 1") },
+				nixVersion:       func(context.Context) (string, error) { return "", errors.New("exit status 1") },
 				sandboxAvailable: func() bool { return false },
 			},
 			wantHealth:     drivers.HealthStateHealthy,
@@ -314,7 +317,7 @@ func TestBuildFingerprint_MissingNixWarningTransitions(t *testing.T) {
 		goos:             "linux",
 		getuid:           func() int { return 0 },
 		lookPath:         func(string) (string, error) { return "", errors.New("not found") },
-		nixVersion:       func() (string, error) { return "nix (Nix) 2.24.10", nil },
+		nixVersion:       func(context.Context) (string, error) { return "nix (Nix) 2.24.10", nil },
 		sandboxAvailable: func() bool { return false },
 	}
 	healthyLinux := missingNix
@@ -396,7 +399,7 @@ func (s fpStep) toEnv() fingerprintEnv {
 			}
 			return "/nix/var/nix/profiles/default/bin/nix", nil
 		},
-		nixVersion: func() (string, error) {
+		nixVersion: func(context.Context) (string, error) {
 			if s.nixVersionErr {
 				return "", errors.New("nix --version failed")
 			}
@@ -576,4 +579,212 @@ func TestBuildFingerprint_StateMachineProperty(t *testing.T) {
 				seed1, seed2, c, err, len(steps), len(minSteps), minSteps, minErr)
 		}
 	}
+}
+
+// TestHandleFingerprint_UnblocksAndClosesOnCancelWithoutReader verifies that
+// handleFingerprintWith does not leak a goroutine on an unbuffered channel when
+// the caller cancels ctx (or the driver shuts down) without draining ch.
+func TestHandleFingerprint_UnblocksAndClosesOnCancelWithoutReader(t *testing.T) {
+	t.Run("caller ctx cancel while blocked on send", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := hclog.New(&hclog.LoggerOptions{
+				Level:  hclog.Warn,
+				Output: &logs,
+			})
+			driverCtx, driverCancel := context.WithCancel(context.Background())
+			defer driverCancel()
+			d := &Driver{
+				ctx:            driverCtx,
+				signalShutdown: driverCancel,
+				logger:         logger,
+			}
+
+			env := fingerprintEnv{
+				goos:             "darwin",
+				getuid:           func() int { return 501 },
+				lookPath:         func(string) (string, error) { return "/nix/var/nix/profiles/default/bin/nix", nil },
+				nixVersion:       func(context.Context) (string, error) { return "2.24.10", nil },
+				sandboxAvailable: func() bool { return true },
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			ch := make(chan *drivers.Fingerprint)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				d.handleFingerprintWith(ctx, ch, 10*time.Millisecond, env)
+			}()
+
+			// Wait until handleFingerprintWith is durably blocked on `case ch <- fp:`.
+			synctest.Wait()
+
+			// Cancel without ever reading from unbuffered ch.
+			cancel()
+			synctest.Wait()
+
+			select {
+			case <-done:
+			default:
+				t.Fatal("handleFingerprintWith leaked goroutine on ctx cancel while blocked on send")
+			}
+			if _, ok := <-ch; ok {
+				t.Fatal("expected ch to be closed after handleFingerprintWith exit")
+			}
+			if logs.Len() != 0 {
+				t.Fatalf("unexpected warn logs: %s", logs.String())
+			}
+		})
+	})
+
+	t.Run("driver shutdown cancels in-flight nixVersion without warning or state clobber", func(t *testing.T) {
+		d, logs := newTestFingerprintDriver(t)
+		// Seed failure state so a missing ctx.Err() guard would clobber it to true.
+		d.setFingerprintFailure()
+		if d.fingerprintSuccessful() {
+			t.Fatal("expected seeded fingerprintSuccessful() == false")
+		}
+		inVersion := make(chan struct{})
+		versionCanceled := make(chan error, 1)
+		env := fingerprintEnv{
+			goos:     "linux",
+			getuid:   func() int { return 0 },
+			lookPath: func(string) (string, error) { return "/usr/bin/nix", nil },
+			nixVersion: func(ctx context.Context) (string, error) {
+				close(inVersion)
+				<-ctx.Done()
+				versionCanceled <- ctx.Err()
+				return "", ctx.Err()
+			},
+			sandboxAvailable: func() bool { return false },
+		}
+
+		ch := make(chan *drivers.Fingerprint)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.handleFingerprintWith(context.Background(), ch, time.Hour, env)
+		}()
+
+		select {
+		case <-inVersion:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for nixVersion to start")
+		}
+
+		// Driver shutdown must cancel the in-flight nixVersion context and close ch.
+		d.signalShutdown()
+
+		select {
+		case err := <-versionCanceled:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled in nixVersion, got %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("in-flight nixVersion was not canceled on driver shutdown")
+		}
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handleFingerprintWith did not exit after driver shutdown")
+		}
+		if _, ok := <-ch; ok {
+			t.Fatal("expected ch closed without delivering partial canceled fingerprint")
+		}
+		if d.fingerprintSuccessful() {
+			t.Fatal("expected canceled shutdown probe not to clobber fingerprintSuccess back to true")
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("expected no spurious warn logs on shutdown cancel, got: %s", logs.String())
+		}
+	})
+
+	t.Run("already-canceled driver ctx exits immediately without running probe or clobbering state", func(t *testing.T) {
+		d, logs := newTestFingerprintDriver(t)
+		d.setFingerprintFailure()
+		d.signalShutdown()
+
+		probeCalled := false
+		env := fingerprintEnv{
+			goos:     "linux",
+			getuid:   func() int { return 0 },
+			lookPath: func(string) (string, error) { probeCalled = true; return "/usr/bin/nix", nil },
+			nixVersion: func(context.Context) (string, error) {
+				probeCalled = true
+				return "2.24.10", nil
+			},
+			sandboxAvailable: func() bool { return false },
+		}
+
+		ch := make(chan *drivers.Fingerprint, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.handleFingerprintWith(context.Background(), ch, time.Hour, env)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handleFingerprintWith did not exit on already-canceled driver ctx")
+		}
+		if _, ok := <-ch; ok {
+			t.Fatal("expected ch closed without emitting a fingerprint")
+		}
+		if probeCalled {
+			t.Fatal("probe should not run when driver ctx is already canceled")
+		}
+		if d.fingerprintSuccessful() {
+			t.Fatal("expected seeded fingerprintSuccess=false preserved after shutdown")
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("unexpected warn logs: %s", logs.String())
+		}
+	})
+
+	t.Run("driver shutdown during lookPath skips nixVersion", func(t *testing.T) {
+		d, logs := newTestFingerprintDriver(t)
+		d.setFingerprintFailure()
+
+		nixVersionCalled := false
+		env := fingerprintEnv{
+			goos:   "linux",
+			getuid: func() int { return 0 },
+			lookPath: func(string) (string, error) {
+				d.signalShutdown()
+				return "/usr/bin/nix", nil
+			},
+			nixVersion: func(context.Context) (string, error) {
+				nixVersionCalled = true
+				return "2.24.10", nil
+			},
+			sandboxAvailable: func() bool { return false },
+		}
+
+		ch := make(chan *drivers.Fingerprint, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.handleFingerprintWith(context.Background(), ch, time.Hour, env)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handleFingerprintWith did not exit after shutdown during lookPath")
+		}
+		if _, ok := <-ch; ok {
+			t.Fatal("expected ch closed without emitting a fingerprint")
+		}
+		if nixVersionCalled {
+			t.Fatal("nixVersion must not be invoked when driver shuts down during lookPath")
+		}
+		if d.fingerprintSuccessful() {
+			t.Fatal("expected seeded fingerprintSuccess=false preserved")
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("unexpected warn logs: %s", logs.String())
+		}
+	})
 }

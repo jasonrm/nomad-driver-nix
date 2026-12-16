@@ -76,6 +76,8 @@ del_between '^func (d \*Driver) ConfigSchema' '^}$' driver_upstream.go
 del_between '^func (d \*Driver) SetConfig' '^}$' driver_upstream.go
 del_between '^func (d \*Driver) TaskConfigSchema' '^}$' driver_upstream.go
 del_between '^// Capabilities is returned' '^}$' driver_upstream.go  # Capabilities
+del_between '^func (d \*Driver) Fingerprint' '^}$' driver_upstream.go
+del_between '^func (d \*Driver) handleFingerprint' '^}$' driver_upstream.go
 del_between '^func (d \*Driver) buildFingerprint' '^}$' driver_upstream.go
 del_between '^func (d \*Driver) StartTask' '^}$' driver_upstream.go
 
